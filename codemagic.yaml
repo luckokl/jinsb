@@ -1,0 +1,25 @@
+workflows:
+  build-jinsb-keepalive:
+    name: Build jinsb keepalive
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build unsigned arm64e app
+        script: |
+          python3 tools/make_source.py source --inline jinsb/default_source.json
+          xcodebuild -project jinsb.xcodeproj -target jinsb -configuration Debug -sdk iphoneos \
+            -derivedDataPath build ARCHS=arm64e ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package IPA
+        script: |
+          APP=$(find build -name 'jinsb.app' -type d | head -1)
+          test -n "$APP"
+          file "$APP/jinsb"
+          mkdir -p artifacts/Payload
+          cp -R "$APP" artifacts/Payload/
+          cd artifacts && zip -qr jinsb-keepalive-v1.ipa Payload && rm -rf Payload
+          ls -lh jinsb-keepalive-v1.ipa
+    artifacts:
+      - artifacts/jinsb-keepalive-v1.ipa

@@ -70,6 +70,12 @@ static int is_arm64e(NSString *file) {      // apps from the App Store are arm64
     return 0;
 }
 
+static NSMutableDictionary *app_keepalive_registry(void) {
+    static NSMutableDictionary *recorded; static dispatch_once_t once;
+    dispatch_once(&once, ^{ recorded = [NSMutableDictionary dictionary]; });
+    return recorded;
+}
+
 // ---------------- entering an app ----------------
 static void kernel_part(void) { int r = gNow->bootstrap(); app_log(r == 2 ? "[APPS] the app's threads are prepared" : "[APPS] the app could not be prepared"); }
 static NSString *enter(NSString *bundle) {
@@ -97,7 +103,36 @@ static NSString *enter(NSString *bundle) {
     if (!*e->armed) { e->used = 0; e->bundle = nil; return T(@"The app could not be prepared, see the Log tab. Close it, open it again and try once more."); }
     open_app(bundle, NO);           // its threads run again and one of them calls in
     if (e->channel() || e->start()) return T(@"No connection to the app, see the Log tab. Close the app and try again.");
-    rl_log(@"[APPS] === tweaks run in %@ ===", a.name); return nil;
+    rl_log(@"[APPS] === tweaks run in %@ ===", a.name);
+    // keep-alive registry: remember apps entered successfully this run, so the heartbeat can re-inject one the
+    // user closed and reopened. In-memory only; nothing is written to disk or to any system file.
+    NSMutableDictionary *recorded = app_keepalive_registry();
+    @synchronized (recorded) { if (!recorded[bundle]) recorded[bundle] = [@{@"attempts": @0, @"last": @0} mutableCopy]; }
+    return nil;
+}
+// Fail-safe heartbeat for app tweaks. Rules: only re-inject an app that is already running again (never launch
+// one the user closed), at most 2 attempts per app per run with a 60s cooldown, only while SpringBoard injection
+// stands and an engine slot is free. Any exception returns NO, which stops the whole keep-alive.
+BOOL app_keepalive_tick(void) {
+    @try {
+        if (!g_rl_ready || gBusy) return YES;
+        NSMutableDictionary *recorded = app_keepalive_registry();
+        NSArray *bundles; @synchronized (recorded) { bundles = recorded.allKeys; }
+        for (NSString *bundle in bundles) {
+            if (app_is_running_tweaks(bundle)) { @synchronized (recorded) { recorded[bundle][@"attempts"] = @0; } continue; }
+            if (!pid_of(bundle)) continue;                       // closed by the user: leave it closed
+            BOOL slot = NO; for (int i = 0; i < NE; i++) if (!gE[i].used) slot = YES;
+            if (!slot) continue;                                 // engines exhausted: do not retry, do not crash
+            NSMutableDictionary *st; @synchronized (recorded) { st = recorded[bundle]; }
+            if ([st[@"attempts"] intValue] >= 2) continue;       // hard cap: no infinite retry
+            if (NSDate.date.timeIntervalSince1970 - [st[@"last"] doubleValue] < 60) continue;
+            @synchronized (recorded) { st[@"attempts"] = @([st[@"attempts"] intValue] + 1); st[@"last"] = @(NSDate.date.timeIntervalSince1970); }
+            rl_log(@"[KEEPALIVE] %@ was reopened without tweaks, re-injecting (attempt %@/2)", bundle, st[@"attempts"]);
+            app_inject(bundle, ^(NSString *error) { rl_log(@"[KEEPALIVE] re-inject %@: %@", bundle, error ?: @"ok"); });
+            break;                                               // one at a time
+        }
+        return YES;
+    } @catch (id e) { rl_log(@"[KEEPALIVE] heartbeat exception %@: stopping keep-alive", e); return NO; }
 }
 void app_inject(NSString *bundle, void (^done)(NSString *)) {
     if (gBusy) { if (done) done(T(@"Another app is being entered right now.")); return; } gBusy = YES;

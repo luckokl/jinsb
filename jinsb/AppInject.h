@@ -11,6 +11,7 @@
 NSArray<TargetApp *> *app_list(void);                       // the installed apps a user can see, by name (asks SpringBoard; empty before Inject)
 BOOL app_is_running_tweaks(NSString *bundle);               // an engine of this run stands in that app
 void app_inject(NSString *bundle, void (^done)(NSString *error));       // done on the main queue; nil = the tweaks run
+BOOL app_keepalive_tick(void);              // heartbeat: re-inject a recorded app the user reopened; NO = stop keep-alive (fail-safe)
 NSArray<NSDictionary *> *app_tweaks(NSString *bundle);      // the installed packages with that "app"
 
 // switches of a source tweak, whichever process it runs in
